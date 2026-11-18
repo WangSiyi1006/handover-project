@@ -1,0 +1,80 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>handover-bench results</title><style>
+body { font-family: -apple-system, Segoe UI, sans-serif; margin: 2rem; color: #1a1a1a; background: #fafafa; }
+h1, h2 { margin-top: 2rem; }
+table { border-collapse: collapse; width: 100%; margin: 1rem 0; background: white; }
+th, td { border: 1px solid #ddd; padding: 6px 10px; text-align: right; font-variant-numeric: tabular-nums; }
+th:first-child, td:first-child { text-align: left; }
+th { background: #f0f0f0; }
+.score { font-size: 2rem; font-weight: 700; }
+.delta-pos { color: #147a2e; }
+.delta-neg { color: #b3261e; }
+.na { color: #999; }
+</style></head>
+<body>
+<h1>handover-bench evaluation results</h1>
+<p>Algorithm: <code>algorithm.py</code></p>
+<p>Suite: <code>data/practice</code> (10 scenario(s))</p>
+
+<h2>Score</h2>
+<p>Composite index relative to the A3 baseline, which always scores 100.0.
+There is no imposed score cap, but each fixed suite has a finite mathematical
+upper bound. Scores above 100 indicate a better weighted combination of
+KPIs; scores below 100 indicate a worse combination. This index is not a
+percentage assignment mark.</p>
+<p>Your algorithm: <span class="score">125.73</span></p>
+<p>Run status: <b>valid</b></p>
+
+<p>A3 baseline: <span class="score">100.0</span> (reference)</p>
+<p>Never hand over: <span class="score">84.93</span> (comparison reference: a policy that never requests a handover. Initial attachment and reconnection after radio link failure are automatic. The supplied always-stay starter behaves identically; A3 remains the grading baseline.)</p>
+<p>Delta vs A3: <span class="delta-pos">+25.73</span></p>
+
+<h2>Score components</h2>
+<p>Each ratio is &gt; 1 where your algorithm beats the A3 baseline on that
+metric, &lt; 1 where it falls short, and exactly 1 at parity. Outage,
+RLF, handover-failure, ping-pong and attempt rates are lower-is-better.</p>
+<p>Negative weighted log contributions penalise regressions. Each score
+factor is the exponential of its contribution: score = 100 &times; the
+product of all factors. These are multiplicative effects, not deductions
+in index points.</p>
+<table>
+<tr><th>Component</th><th>Preferred direction</th><th>Weight</th><th>Your ratio vs A3</th><th>Weighted log contribution</th><th>Score factor</th><th>Effect</th></tr>
+<tr><td>goodput</td><td>Higher is better</td><td>0.3000</td><td>1.0000</td><td class="delta-pos">+0.000003</td><td>1.0000</td><td class="delta-pos">gain</td></tr><tr><td>deadline_delivery</td><td>Higher is better</td><td>0.2000</td><td>0.9960</td><td class="delta-neg">-0.000812</td><td>0.9992</td><td class="delta-neg">regression</td></tr><tr><td>outage</td><td>Lower is better</td><td>0.2000</td><td>1.1660</td><td class="delta-pos">+0.030708</td><td>1.0312</td><td class="delta-pos">gain</td></tr><tr><td>rlf</td><td>Lower is better</td><td>0.1500</td><td>1.5248</td><td class="delta-pos">+0.063278</td><td>1.0653</td><td class="delta-pos">gain</td></tr><tr><td>ho_failure</td><td>Lower is better</td><td>0.0500</td><td>1.5248</td><td class="delta-pos">+0.021093</td><td>1.0213</td><td class="delta-pos">gain</td></tr><tr><td>ping_pong</td><td>Lower is better</td><td>0.0500</td><td>5.6424</td><td class="delta-pos">+0.086516</td><td>1.0904</td><td class="delta-pos">gain</td></tr><tr><td>ho_attempts</td><td>Lower is better</td><td>0.0500</td><td>1.7571</td><td class="delta-pos">+0.028185</td><td>1.0286</td><td class="delta-pos">gain</td></tr>
+</table>
+
+<h2>Aggregate metrics (successful scenarios only if a run is invalid)</h2>
+<table>
+<tr><th>Metric</th><th>Your algorithm</th><th>A3 baseline</th><th>Never hand over (reference)</th></tr>
+<tr><td>Handover attempts</td><td>192</td><td>345</td><td>0</td></tr>
+<tr><td>Handover completions</td><td>182</td><td>325</td><td>0</td></tr>
+<tr><td>Handover failures</td><td>0</td><td>3</td><td>0</td></tr>
+<tr><td>Handover success rate (completed / (completed + failed))</td><td>1.0000</td><td>0.9896</td><td><span class="na">N/A</span></td></tr>
+<tr><td>Handover failures per UE-minute</td><td>0.0000</td><td>0.0262</td><td>0.0000</td></tr>
+<tr><td>RLF events</td><td>0</td><td>3</td><td>72</td></tr>
+<tr><td>RLF per UE-minute</td><td>0.0000</td><td>0.0262</td><td>0.5302</td></tr>
+<tr><td>Ping-pong events</td><td>0</td><td>32</td><td>0</td></tr>
+<tr><td>Ping-pong per UE-minute</td><td>0.0000</td><td>0.2321</td><td>0.0000</td></tr>
+<tr><td>Outage fraction (of active UE-time)</td><td>0.0065</td><td>0.0109</td><td>0.0428</td></tr>
+<tr><td>HO interruption fraction (of active UE-time)</td><td>0.0047</td><td>0.0084</td><td>0.0000</td></tr>
+<tr><td>Attached below Q_out, no delivery (of active UE-time)</td><td>0.0018</td><td>0.0021</td><td>0.0345</td></tr>
+<tr><td>Delivered goodput / offered traffic</td><td>0.9978</td><td>0.9978</td><td>0.9747</td></tr>
+<tr><td>Delivered within deadline / offered traffic</td><td>0.9318</td><td>0.9357</td><td>0.8623</td></tr>
+<tr><td>Packet delay p50 (ms)</td><td>0.9275</td><td>0.9088</td><td>1.0211</td></tr>
+<tr><td>Packet delay p95 (ms)</td><td>88.6570</td><td>84.7198</td><td>507.9952</td></tr>
+<tr><td>Packet delay p99 (ms)</td><td>548.9056</td><td>572.5744</td><td>2640.1132</td></tr>
+<tr><td>Deadline misses (count)</td><td>3955</td><td>3942</td><td>9006</td></tr>
+<tr><td>Undelivered packets at scenario end</td><td>133</td><td>139</td><td>1561</td></tr>
+</table>
+
+<h2>Per-scenario (outage fraction / goodput ratio)</h2>
+<p>Each scenario score uses its matching A3 reference. The overall score
+uses aggregate KPIs and is not the mean of the scenario scores.</p>
+<table>
+<tr><th>Scenario</th><th>Status</th><th>Score</th><th>Your outage</th><th>Your goodput</th><th>A3 outage</th><th>A3 goodput</th></tr>
+<tr><td>practice-seed1</td><td>Valid</td><td>142.6700</td><td>0.0079</td><td>0.9967</td><td>0.0164</td><td>0.9968</td></tr><tr><td>practice-seed10</td><td>Valid</td><td>114.9300</td><td>0.0062</td><td>0.9967</td><td>0.0101</td><td>0.9967</td></tr><tr><td>practice-seed2</td><td>Valid</td><td>113.3100</td><td>0.0050</td><td>1.0000</td><td>0.0061</td><td>0.9997</td></tr><tr><td>practice-seed3</td><td>Valid</td><td>116.6900</td><td>0.0060</td><td>0.9999</td><td>0.0095</td><td>0.9998</td></tr><tr><td>practice-seed4</td><td>Valid</td><td>155.0000</td><td>0.0073</td><td>1.0000</td><td>0.0134</td><td>0.9998</td></tr><tr><td>practice-seed5</td><td>Valid</td><td>116.7700</td><td>0.0096</td><td>0.9965</td><td>0.0135</td><td>0.9969</td></tr><tr><td>practice-seed6</td><td>Valid</td><td>116.8300</td><td>0.0081</td><td>0.9924</td><td>0.0134</td><td>0.9927</td></tr><tr><td>practice-seed7</td><td>Valid</td><td>121.1200</td><td>0.0039</td><td>0.9957</td><td>0.0098</td><td>0.9957</td></tr><tr><td>practice-seed8</td><td>Valid</td><td>108.9500</td><td>0.0061</td><td>1.0000</td><td>0.0080</td><td>1.0000</td></tr><tr><td>practice-seed9</td><td>Valid</td><td>113.3200</td><td>0.0050</td><td>1.0000</td><td>0.0088</td><td>0.9995</td></tr>
+</table>
+
+
+</body>
+</html>

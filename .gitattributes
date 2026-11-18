@@ -1,0 +1,7 @@
+* text=auto eol=lf
+algorithm.py -text
+src/** -text
+data/** -text
+pyproject.toml -text
+LICENSE -text
+THIRD_PARTY_NOTICES.md -text

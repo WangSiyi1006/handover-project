@@ -1,161 +1,151 @@
-# ======================= TEAM DETAILS (fill in before submitting) =======================
-# Brightspace group:
+# ======================= TEAM DETAILS (complete before submission) =======================
+# Brightspace group: TO BE FILLED BY THE GROUP
 # Members (name, student number):
-#   1.
-#   2.
-#   3.
+#   1. Hoang Ngo, STUDENT NUMBER TO BE FILLED
+#   2. Siyi Wang, STUDENT NUMBER TO BE FILLED
+#   3. Zihan Zhang, STUDENT NUMBER TO BE FILLED
 # ==========================================================================================
-"""Rule-based, load-aware handover policy (no machine learning).
+"""SafeHold with a handover margin informed by the local queue.
 
-Idea: A3 is slow (>2 dB margin + 320 ms TTT) and load-blind. This policy
-  1. smooths RSRP with an EMA per cell (suppresses fast-fading noise),
-  2. adds a load penalty so busy cells look worse (spreads UEs over cells),
-  3. needs the target to be better by a margin for a few consecutive steps
-     (a short, own "time-to-trigger"),
-  4. lowers the margin / TTT when the serving link is weak or falling
-     (leave *before* RLF),
-  5. refuses targets whose SINR is too low (avoids handover failure),
-  6. enforces a minimum dwell time after each request (avoids ping-pong).
-
-All tunable numbers are the constants below; tune them on a subset of the
-practice scenarios and validate on the rest.
+Use the queue budget to bring forward a high-gain transfer when demand is
+backed up. Require more radio improvement while the current link can
+likely empty its queue in one step. Keep v1 gates during radio outage.
 """
 
-# ----------------------------- tunable parameters -----------------------------
-EMA_ALPHA = 0.6            # weight of the newest RSRP sample (1.0 = no smoothing)
-BASE_MARGIN_DB = 2.0       # target must beat serving by this much (after load penalty)
-MIN_MARGIN_DB = 0.5        # margin floor when the serving link is weak/falling
-NEED_STREAK = 2            # consecutive steps the condition must hold (normal case)
-LOAD_WEIGHT_DB = 10.0      # dB penalty per 1.0 of cell load (load = UEs / 50)
-MIN_TARGET_SINR_DB = -2.0  # ignore candidates with SINR below this (fail threshold is -8)
-WEAK_RSRP_DBM = -105.0     # serving smoothed RSRP below this = "weak"
-EMERGENCY_RSRP_DBM = -110.0  # below this: act immediately
-FALLING_SLOPE_DB = -0.7    # smoothed RSRP change per step that counts as "falling"
-TREND_BONUS_DB = 0.7       # margin reduction when serving is falling
-WEAK_BONUS_DB = 0.8        # margin reduction when serving is weak
-MIN_DWELL_MS = 1200        # min time between two requests (ping-pong is < 1000 ms)
-EMERGENCY_DWELL_MS = 600   # shorter dwell allowed in an emergency
-STALE_STEPS = 5            # drop a cell's filter if unseen for this many steps
+import math
+import statistics
 
-_DEBUG = False             # set True while developing to see exceptions
 
-_STAY = {"action": "stay"}
+CHANNEL_HZ = 20_000_000
+LOAD_SCALE_UES = 50.0
+# Limit the earlier trigger to one radio link monitoring hysteresis band.
+RISK_BUFFER_DB = 2.0
+OUT_OF_SYNC_DB = -8.0
 
 
 class StudentPolicy:
-    def __init__(self):
-        self._init_state(200)
-
     def reset(self, config: dict) -> None:
-        dt = 200
-        try:
-            dt = int(config.get("delta_t_ms", 200))
-        except Exception:
-            pass
-        self._init_state(dt)
-
-    def _init_state(self, dt):
-        # Per-UE state only (instance attributes, never shared between UEs).
-        self._dt = max(1, dt)
-        self._ema = {}          # cell_id -> [smoothed_rsrp, last_seen_time_ms]
-        self._streak = {}       # cell_id -> consecutive steps the trigger held
-        self._last_req_t = None  # time of our last handover request
-
-    # ------------------------------------------------------------------
-    def decide(self, observation: dict) -> dict:
-        # An exception would invalidate the whole graded run, so fall back
-        # to "stay" unless we are debugging.
-        try:
-            return self._decide(observation)
-        except Exception:
-            if _DEBUG:
-                raise
-            return dict(_STAY)
-
-    # ------------------------------------------------------------------
-    def _smooth(self, cell_id, raw, t):
-        """Update the EMA of one cell; return (new_value, previous_value|None)."""
-        entry = self._ema.get(cell_id)
-        if entry is None or t - entry[1] > STALE_STEPS * self._dt:
-            self._ema[cell_id] = [raw, t]
-            return raw, None
-        prev = entry[0]
-        new = EMA_ALPHA * raw + (1.0 - EMA_ALPHA) * prev
-        self._ema[cell_id] = [new, t]
-        return new, prev
+        self.risk_threshold_db = -6.0
+        self.target_floor_db = -6.0
+        self.min_gain_db = 6.0
+        self.cooldown_ms = 1000
+        # Instance switches support controlled offline ablations.
+        self.use_inference = True
+        self.use_cooldown = True
+        self._last_request_ms = -1e12
+        step = self._number(config.get("delta_t_ms"))
+        self._step_ms = step if step is not None and step > 0 else 200.0
 
     @staticmethod
-    def _load_of(loads, index, cell_id):
-        # candidate_cell_loads may be a dict {cell_id: load} or a list aligned
-        # with `candidates`. Check src/handover_bench/api.py to confirm.
+    def _number(value):
         try:
-            if isinstance(loads, dict):
-                return float(loads.get(cell_id, 0.0))
-            if isinstance(loads, (list, tuple)) and index < len(loads):
-                return float(loads[index])
-        except Exception:
-            pass
-        return 0.0
+            number = float(value)
+            return number if math.isfinite(number) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
 
-    def _decide(self, obs):
-        t = obs["time_ms"]
-        serving = obs["serving_cell_id"]
-        cands = obs.get("candidates") or []
+    def decide(self, observation: dict) -> dict:
+        stay = {"action": "stay"}
+        if observation.get("ho_phase", "idle") != "idle":
+            return stay
+        now = self._number(observation.get("time_ms"))
+        serving = observation.get("serving_cell_id")
+        serving_power = self._number(observation.get("serving_rsrp_dbm"))
+        if now is None or serving is None:
+            return stay
 
-        # ---- smoothed serving signal and its trend ----
-        s_f, s_prev = self._smooth(serving, float(obs["serving_rsrp_dbm"]), t)
-        slope = 0.0 if s_prev is None else s_f - s_prev
-        s_load = float(obs.get("serving_cell_load") or 0.0)
-        s_adj = s_f - LOAD_WEIGHT_DB * s_load
-
-        weak = s_f < WEAK_RSRP_DBM
-        falling = slope < FALLING_SLOPE_DB
-        emergency = s_f < EMERGENCY_RSRP_DBM
-
-        margin = BASE_MARGIN_DB
-        if falling:
-            margin -= TREND_BONUS_DB
-        if weak:
-            margin -= WEAK_BONUS_DB
-        margin = max(MIN_MARGIN_DB, margin)
-        need = 1 if emergency else NEED_STREAK
-
-        # ---- evaluate every candidate (always, to keep filters/streaks fresh) ----
-        loads = obs.get("candidate_cell_loads")
-        seen = set()
-        best_id, best_adj = None, None
-        for i, c in enumerate(cands):
-            cid = c.get("cell_id")
-            rsrp = c.get("rsrp_dbm")
-            sinr = c.get("rs_sinr_db")
-            if cid is None or cid == serving or rsrp is None:
+        candidates, totals = [], []
+        for candidate in observation.get("candidates", []) or []:
+            cid = candidate.get("cell_id")
+            if cid is None or cid == serving or not candidate.get("eligible", True):
                 continue
-            seen.add(cid)
-            c_f, _ = self._smooth(cid, float(rsrp), t)
-            c_load = self._load_of(loads, i, cid)
-            c_adj = c_f - LOAD_WEIGHT_DB * c_load
+            power = self._number(candidate.get("rsrp_dbm"))
+            sinr = self._number(candidate.get("rs_sinr_db"))
+            if power is None:
+                continue
+            candidates.append((cid, power, sinr))
+            if serving_power is not None and sinr is not None:
+                # T/Ps = (Pi/Ps)(1 + 1/SINRi); all ratios are linear.
+                exponent = max(-60.0, min(60.0, (power-serving_power)/10.0))
+                inverse = max(-60.0, min(60.0, -sinr/10.0))
+                totals.append(10.0**exponent * (1.0 + 10.0**inverse))
+        if not candidates:
+            return stay
 
-            ok_sinr = sinr is not None and float(sinr) >= MIN_TARGET_SINR_DB
-            if ok_sinr and (c_adj - s_adj) > margin:
-                self._streak[cid] = self._streak.get(cid, 0) + 1
-                if self._streak[cid] >= need and (best_adj is None or c_adj > best_adj):
-                    best_id, best_adj = cid, c_adj
-            else:
-                self._streak[cid] = 0
+        estimate = None
+        if self.use_inference and totals:
+            total = statistics.median(totals)
+            consistent = max(totals)-min(totals) <= max(0.15*total, 1e-6)
+            if total > 1.0 and consistent:
+                estimate = max(-60.0, min(60.0, -10.0*math.log10(total-1.0)))
+        inferred = estimate is not None
+        if estimate is None:
+            # Signal-gap heuristic, explicitly not a measured SINR.
+            estimate = (serving_power-max(c[1] for c in candidates)
+                        if serving_power is not None else -60.0)
+        early = estimate > self.risk_threshold_db
+        if early and (not inferred or estimate > self.risk_threshold_db + RISK_BUFFER_DB):
+            return stay
+        min_gain = self.min_gain_db
+        backlog = None
+        serving_step = None
+        if inferred and estimate >= OUT_OF_SYNC_DB and observation.get("has_load"):
+            serving_step = self._service_bytes(estimate, observation.get("serving_cell_load"))
+            backlog = self._number(observation.get("queue_backlog_bytes"))
+            if (not early and serving_step is not None
+                    and backlog is not None and 0 <= backlog <= serving_step):
+                # Add one loss/recovery hysteresis band while current
+                # service can clear the queue in a single replay step.
+                min_gain += RISK_BUFFER_DB
 
-        # forget streaks of cells that vanished from the candidate list
-        for cid in list(self._streak):
-            if cid not in seen:
-                del self._streak[cid]
+        if early:
+            if serving_step is None or backlog is None or backlog <= serving_step:
+                return stay
+            loads = observation.get("candidate_cell_loads")
+            if not isinstance(loads, dict):
+                return stay
 
-        if best_id is None:
-            return dict(_STAY)
+        for event in observation.get("recent_events", []) or []:
+            if event.get("event") == "ho_attempt":
+                event_time = self._number(event.get("time_ms"))
+                if event_time is not None:
+                    self._last_request_ms = max(self._last_request_ms, event_time)
+        if self.use_cooldown and now-self._last_request_ms < self.cooldown_ms:
+            return stay
 
-        # ---- minimum dwell since our last request (ping-pong guard) ----
-        dwell = EMERGENCY_DWELL_MS if emergency else MIN_DWELL_MS
-        if self._last_req_t is not None and (t - self._last_req_t) < dwell:
-            return dict(_STAY)
+        options = []
+        for cid, power, sinr in candidates:
+            if early:
+                if (sinr is None or sinr < self.target_floor_db
+                        or sinr - estimate < self.min_gain_db):
+                    continue
+                target_step = self._service_bytes(sinr, loads.get(cid), joining=True)
+                if target_step is None:
+                    continue
+                # Preparation serves one source step and execution has no
+                # service. Judge the remaining gain over one cooldown period.
+                steps = self.cooldown_ms / self._step_ms
+                stay_bytes = min(backlog, serving_step * steps)
+                change_bytes = min(backlog, serving_step + target_step * max(0, steps - 2))
+                if change_bytes > stay_bytes:
+                    options.append((change_bytes, str(cid), cid))
+            elif sinr is None:
+                if serving_power is not None and power-serving_power >= max(6.0, self.min_gain_db):
+                    options.append((power, str(cid), cid))
+            elif sinr >= self.target_floor_db and sinr-estimate >= min_gain:
+                options.append((sinr, str(cid), cid))
+        if not options:
+            return stay
+        target = max(options)[2]
+        self._last_request_ms = now
+        return {"action": "request_handover", "target_cell_id": target}
 
-        self._last_req_t = t
-        self._streak.clear()
-        return {"action": "request_handover", "target_cell_id": best_id}
+    def _service_bytes(self, quality, raw_load, joining=False):
+        load = self._number(raw_load)
+        if load is None or not 0 <= load <= 1:
+            return None
+        # Count all attached UEs in this estimate. Actual share is often
+        # larger because only UEs with queued data compete for bandwidth.
+        peers = max(1.0, LOAD_SCALE_UES * load + int(joining))
+        efficiency = math.log2(1 + 10.0 ** (min(quality, 60.0) / 10.0))
+        return CHANNEL_HZ * efficiency * self._step_ms / (8000 * peers)
